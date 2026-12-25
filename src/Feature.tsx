@@ -7,6 +7,7 @@ import {
   type MeshConfig,
   type YRoom,
 } from "@baditaflorin/mesh-common";
+import { nobodyWon, payoutsFor } from "./pool";
 
 type Props = { room: YRoom | null; config: MeshConfig };
 type Market = { id: string; peerId: string; question: string; ts: number };
@@ -42,21 +43,16 @@ function Body({ room, config }: { room: YRoom; config: MeshConfig }) {
   const [amounts, setAmounts] = useState<Record<string, string>>({});
 
   const resolutions = room.doc.getMap<"yes" | "no">("resolutions");
-  const payouts = room.doc.getMap<number>("payouts");
 
   useEffect(() => {
     const cb = () => rerender((n) => n + 1);
     resolutions.observe(cb);
-    payouts.observe(cb);
-    return () => {
-      resolutions.unobserve(cb);
-      payouts.unobserve(cb);
-    };
-  }, [resolutions, payouts]);
+    return () => resolutions.unobserve(cb);
+  }, [resolutions]);
 
   // Test-only handle: expose the live Yjs room + this peer's id so an e2e can
-  // read the shared markets/bets/resolutions/payouts CRDT state and prove the
-  // pool-split math agrees across peers. A plain reference; no behaviour change.
+  // read and seed the shared markets/bets/resolutions state. A plain
+  // reference; no behaviour change.
   useEffect(() => {
     (window as unknown as { __ppRoom?: { doc: typeof room.doc; peerId: string } }).__ppRoom = {
       doc: room.doc,
@@ -67,35 +63,18 @@ function Body({ room, config }: { room: YRoom; config: MeshConfig }) {
     };
   }, [room]);
 
-  // Settle any newly-resolved market that lacks payouts.
-  useEffect(() => {
-    const all = bets.events;
-    resolutions.forEach((side, mid) => {
-      const tag = `${mid}|__settled`;
-      if (payouts.get(tag) === 1) return;
-      const onMarket = all.filter((b) => b.marketId === mid);
-      const winners = onMarket.filter((b) => b.side === side);
-      const losers = onMarket.filter((b) => b.side !== side);
-      const pool = losers.reduce((s, b) => s + b.amount, 0);
-      const wTotal = winners.reduce((s, b) => s + b.amount, 0);
-      room.doc.transact(() => {
-        for (const w of winners) {
-          const share = wTotal > 0 ? w.amount + (w.amount / wTotal) * pool : w.amount;
-          const k = `${mid}|${w.peerId}`;
-          payouts.set(k, (payouts.get(k) ?? 0) + share);
-        }
-        payouts.set(tag, 1);
-      });
-    });
-  }, [bets.size, resolutions, payouts, room.doc, bets.events]);
+  // Payouts are worked out from the shared bets, never stored: a bet that
+  // arrives late cannot make two phones disagree or make points disappear.
+  const paidIn = (mid: string) => {
+    const side = resolutions.get(mid);
+    return payoutsFor(side ? bets.events.filter((b) => b.marketId === mid) : [], side ?? "yes");
+  };
+  const paid = new Map(markets.events.map((m) => [m.id, paidIn(m.id)]));
 
   const balanceOf = (pid: string) => {
     let b = START;
     for (const x of bets.events) if (x.peerId === pid) b -= x.amount;
-    payouts.forEach((v, k) => {
-      const [, who] = k.split("|");
-      if (who === pid) b += v;
-    });
+    paid.forEach((payouts) => (b += payouts.get(pid) ?? 0));
     return b;
   };
   const myBalance = balanceOf(room.peerId);
@@ -171,7 +150,7 @@ function Body({ room, config }: { room: YRoom; config: MeshConfig }) {
           const myStake = mb
             .filter((b) => b.peerId === room.peerId)
             .reduce((s, b) => s + b.amount, 0);
-          const myPay = payouts.get(`${m.id}|${room.peerId}`) ?? 0;
+          const myPay = paid.get(m.id)?.get(room.peerId) ?? 0;
           return (
             <div key={m.id} className="pp-market" data-market-id={m.id}>
               <div className="pp-q">{m.question}</div>
@@ -214,18 +193,19 @@ function Body({ room, config }: { room: YRoom; config: MeshConfig }) {
                 <div className="pp-resolved">
                   <span className="pp-chip">{resolved.toUpperCase()}</span>
                   <span>your stake: {myStake}</span>
-                  <span>your payout: {Math.floor(myPay)}</span>
+                  <span>your payout: {myPay}</span>
+                  {nobodyWon(mb, resolved) && (
+                    <span className="pp-back">
+                      nobody bet on “{resolved}”, so everybody gets the stake back
+                    </span>
+                  )}
                 </div>
               )}
             </div>
           );
         })}
       </div>
-      <Leaderboard
-        items={leaderboard}
-        title="balances"
-        formatScore={(s) => String(Math.floor(s))}
-      />
+      <Leaderboard items={leaderboard} title="balances" />
     </div>
   );
 }

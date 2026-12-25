@@ -88,8 +88,7 @@ async function seedBet(
  *   (tokens conserved: 1150 + 850 = 2000)
  *
  * Catches: equal-split (would pay each winner 100 of the pool → 1100/900),
- * winner-takes-whole-pool, payouts written to local-only state (peer B would
- * disagree), or stake not returned. A naive 50/50 stub cannot fake 1150/850.
+ * winner-takes-whole-pool, or stake not returned. A naive 50/50 stub cannot fake 1150/850.
  */
 test("resolved market splits the losers' pool proportionally; both peers agree on balances", async ({
   browser,
@@ -141,51 +140,45 @@ test("resolved market splits the losers' pool proportionally; both peers agree o
     // Alice resolves YES → settlement runs in the shared doc.
     await a.getByRole("button", { name: "resolve YES", exact: true }).click();
 
-    // --- Each peer's OWN balance, computed from the shared payout map ---
+    // --- Each peer's OWN balance, computed from the shared bets ---
     // alice 1150 (1000-300+450), bob 850 (1000-100-200+150).
     await expect(a.locator(".pp-balance")).toContainText("your balance: 1150");
     await expect(b.locator(".pp-balance")).toContainText("your balance: 850");
 
-    // --- CROSS-PEER agreement: read the shared payout map from BOTH peers and
-    // assert each computes the same proportional split. This is what fails if
-    // payouts are local-only (peer B would see zeros) or the math is wrong. ---
-    const split = async (page: Page) =>
-      page.evaluate(
-        ({ mid, alice, bob }) => {
-          const w = window as unknown as {
-            __ppRoom?: { doc: { getMap: (k: string) => Map<string, number> } };
-          };
-          const p = w.__ppRoom!.doc.getMap("payouts");
-          return {
-            alice: p.get(`${mid}|${alice}`) ?? 0,
-            bob: p.get(`${mid}|${bob}`) ?? 0,
-          };
-        },
-        { mid, alice: aInfo.peerId, bob: bInfo.peerId },
-      );
-
-    // Wait for the settled-payout map (2 winner entries + the __settled tag)
-    // to propagate into BOTH peers' docs before reading the split.
+    // --- CROSS-PEER agreement: both screens list the same two balances. ---
     for (const page of [a, b]) {
-      await page.waitForFunction(() => {
-        const w = window as unknown as {
-          __ppRoom?: { doc: { getMap: (k: string) => { size: number } } };
-        };
-        return (w.__ppRoom?.doc.getMap("payouts").size ?? 0) >= 3;
-      });
+      await expect(page.locator(".mesh-leaderboard-score")).toHaveText(["1150", "850"]);
     }
 
-    const aSplit = await split(a);
-    const bSplit = await split(b);
-    // Alice (winning stake 300) takes 300 + (300/400)*200 = 450.
-    // Bob   (winning stake 100) takes 100 + (100/400)*200 = 150.
-    expect(aSplit).toEqual({ alice: 450, bob: 150 });
-    expect(bSplit).toEqual({ alice: 450, bob: 150 });
+    // Each peer's own payout: alice 300 + (300/400)*200, bob 100 + (100/400)*200.
+    const resolved = `.pp-market[data-market-id="${mid}"] .pp-resolved`;
+    await expect(a.locator(resolved)).toContainText("your payout: 450");
+    await expect(b.locator(resolved)).toContainText("your payout: 150");
+  } finally {
+    await cleanup();
+  }
+});
 
-    // Alice's per-market payout chip shows HER 450 on both peers' market view.
-    await expect(a.locator(`.pp-market[data-market-id="${mid}"] .pp-resolved`)).toContainText(
-      "your payout: 450",
-    );
+test("nobody bet on the winner → the stake comes back on both peers", async ({
+  browser,
+  baseURL,
+}) => {
+  const { a, b, cleanup } = await openTwoPeers(browser, baseURL ?? "", { storagePrefix });
+  try {
+    await a.getByPlaceholder("your name").fill("alice");
+    await b.getByPlaceholder("your name").fill("bob");
+    await a.getByPlaceholder("question").fill("Will it snow?");
+    await a.getByRole("button", { name: "open market", exact: true }).click();
+    await b.locator('.pp-market input[type="number"]').first().fill("100");
+    await b.getByRole("button", { name: "bet yes", exact: true }).click();
+    await expect(b.locator(".pp-balance")).toContainText("your balance: 900");
+    await expect(a.locator(".pp-totals")).toContainText("yes: 100");
+
+    await a.getByRole("button", { name: "resolve NO", exact: true }).click();
+    for (const page of [a, b]) {
+      await expect(page.locator(".pp-back")).toContainText("everybody gets the stake back");
+      await expect(page.locator(".pp-balance")).toContainText("your balance: 1000");
+    }
   } finally {
     await cleanup();
   }

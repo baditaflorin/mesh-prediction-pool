@@ -159,3 +159,20 @@ body,
   font-weight: 700;
   font-size: 0.8rem;
 }
+
+.pp-back {
+  flex-basis: 100%;
+  opacity: 0.8;
+}
+
+/* The page grows with its content, so the line with "source" comes after the
+ * last thing on it and not across the middle of a long list. */
+.mesh-shell-theme,
+.mesh-app-root,
+.mesh-app-content {
+  height: auto;
+}
+.mesh-app-root {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
